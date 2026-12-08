@@ -470,6 +470,22 @@ MANUAL_PWM_MAX = PWM_DIRECT_MAX
 #   ★내려가는 쪽은 즉시★ — 떼면 그 틱에 0 이 나간다(틀리는 방향은 빨리 끊는 쪽, 7절 원칙 7).
 #   좌우에 같은 값을 보내므로 좌우 차이와는 무관하다(그것은 nxde coastlog 로 가른다).
 MANUAL_PWM_RISE_S = 1.0
+# ★[2026-12-08] 구동 중 페달 값 = 최근 THROTTLE_MIN_WINDOW_S 의 ★최솟값★ (파라미터 throttle_min_window_s)★
+#   실측(~/nxde_coast/coast-20261208_212516.csv · 시리얼 시험) : KLS 가 출력단을 켜는 순간(PWM ≥ 50, 바퀴가
+#   안 돌아도)부터 페달 신호(A15)에 잡음이 실려 raw 가 실제값 위로 170 → 940 까지 튄다. PWM 0 이면 바퀴가
+#   돌아도 깨끗하다(170~171). 그래서 페달을 떼도 잡음을 '밟음' 으로 읽어 PWM 60~110 이 계속 나가고,
+#   그 PWM 이 다시 잡음을 만드는 ★되먹임 고리★ 로 바퀴가 5~15 s 더 돌았다(아두이노 PWM 이 계속
+#   HIGH 인 255 에서도 잡음이 나므로 490 Hz 파형 혼입이 아니다 — 원인은 KLS 동작 중 전기 잡음).
+#   잡음은 ★위로만★ 더해진다(뗀 상태 최솟값 늘 170~179) → 최솟값이 참값에 가깝다. 뗀 구간에서 0.75 s 창의
+#   최솟값이 220 을 넘는 연속 시간은 최장 0.35 s(재생). 한 번 0 이 나가면 KLS 가 꺼져 잡음도 사라진다.
+#   ★PWM 0 인 동안(정지에서 밟기 시작)은 종전 중앙값 그대로★ — 그때는 잡음이 없어 응답을 늦출 이유가 없다.
+#   대가 : 구동 중 더 깊이 밟는 쪽 응답이 이 창만큼 늦다(내리는 쪽은 즉시). 근본 대책은 배선(접지·차폐).
+THROTTLE_MIN_WINDOW_S = 0.75
+#   ★창을 쓰는 동안 = 페달 PWM 이 나가는 중 · 바퀴가 도는 중 · 마지막 구동 뒤 THROTTLE_MIN_HOLD_S 안★
+#   '나가는 중' 만 보면 창이 0 을 내는 틱에 조건이 풀려 다음 틱 중앙값(잡음)이 다시 66 을 낸다 —
+#   검증 첫판(coast-20261208_213451)에서 50 ms 마다 0 ↔ 66 이 번갈아 나가 KLS 가 계속 켜졌다.
+#   지령 0 을 유지하면 잡음은 0.1 s 안에 사라진다(같은 기록) — 그래서 서서 다시 밟을 때는 늦추지 않는다.
+THROTTLE_MIN_HOLD_S = 1.5
 
 # ── B보드 프로토콜 (kasa_1007_B.ino — 양식은 0821~0909 와 같다) ──
 STEER_DEG_MAX = 40           # 입력 조향각 클램프 (STEER_ANGLE_MAX 와 동일해야 한다)
@@ -1094,6 +1110,7 @@ class Arduino(Node):
             self.declare_parameter('manual_pwm_rise_s', MANUAL_PWM_RISE_S).value))
         self._man_pwm_out = 0.0                 # 직전에 실제로 나간 페달 PWM (기울기 기준)
         self._man_pwm_t = time.monotonic()
+        self._man_pwm_on_t = -1e9               # 마지막으로 페달 PWM 이 0 보다 컸던 시각
         # ══════════════════════════════════════════════════════════════════════
         #  ★★ [2026-09-09] 자율 구간 직접 PWM — ★기본 꺼짐★ (auto_direct_pwm) ★★
         # ══════════════════════════════════════════════════════════════════════
@@ -1152,6 +1169,10 @@ class Arduino(Node):
         median_n = int(
             self.declare_parameter('throttle_median_n', THROTTLE_MEDIAN_N).value)
         self._thr_buf = deque(maxlen=max(1, min(15, median_n)))
+        # ★[2026-12-08] 구동 중 최솟값 창★ (상수 THROTTLE_MIN_WINDOW_S 주석) — 0 = 끔
+        self.throttle_min_window_s = max(0.0, float(
+            self.declare_parameter('throttle_min_window_s', THROTTLE_MIN_WINDOW_S).value))
+        self._thr_hist = deque()        # (monotonic, raw) — 최근 throttle_min_window_s 만 든다
         # ★ 아두이노가 아닌 장치 경로 — 탐색에서 추가로 제외한다 ★
         #   ※ 안 넘겨도 된다 — candidate_ports() 가 GPS/IMU VID/PID(NON_ARDUINO_VIDPID)와
         #     udev 링크(/dev/gps · /dev/imu)를 이미 스스로 걸러낸다. 이 파라미터는 같은
@@ -1552,6 +1573,7 @@ class Arduino(Node):
             self.last_line_k = None
             self._last_s_t = 0.0
             self._thr_buf.clear()
+            self._thr_hist.clear()
             self.b_state = B_STATE_NONE     # 빠진 보드의 상태 2·1 을 들고 있지 않는다
             self._wheels_still_t0 = None    # [2026-10-17] 새 보드 줄로 정지를 다시 잰다 (STEER_REST_*)
         elif which == 'j':
@@ -1780,7 +1802,18 @@ class Arduino(Node):
         if not buf:
             return int(self.throttle_raw)
         s = sorted(buf)
-        return int(s[len(s) // 2])
+        med = int(s[len(s) // 2])
+        # [2026-12-08] 페달로 구동 중이면 최근 창의 최솟값 (KLS 잡음 되먹임 차단 — THROTTLE_MIN_WINDOW_S)
+        if self.throttle_min_window_s > 0.0 and self._thr_hist and self._throttle_noisy_state():
+            return min(med, min(v for _, v in self._thr_hist))
+        return med
+
+    def _throttle_noisy_state(self):
+        """[2026-12-08] 페달 신호에 KLS 잡음이 실릴 수 있는 상태인가 — THROTTLE_MIN_* 주석.
+        페달 PWM 이 나가는 중 · 마지막 구동 뒤 THROTTLE_MIN_HOLD_S 안 · 보드가 알린 바퀴가 도는 중."""
+        return (self._man_pwm_out > 0.0
+                or time.monotonic() - self._man_pwm_on_t < THROTTLE_MIN_HOLD_S
+                or max(self.pulse_l, self.pulse_r) > 0)
 
     def throttle_frac(self, raw):
         """쓰로틀 페달 raw(0~1023) → 개도량 0.0~1.0. 수동조종 모드 전용.
@@ -1836,6 +1869,8 @@ class Arduino(Node):
         now = time.monotonic()
         dt = min(0.2, max(0.0, now - self._man_pwm_t))
         self._man_pwm_t = now
+        if pwm > 0:
+            self._man_pwm_on_t = now        # 구동 중 최솟값 창 유지 판정용 (THROTTLE_MIN_HOLD_S)
         if pwm <= 0 or self.manual_pwm_rise_s <= 0.0:
             self._man_pwm_out = float(max(0, pwm))
             return pwm
@@ -2385,6 +2420,10 @@ class Arduino(Node):
             self._wheels_still_t0 = None
         self.throttle_raw = throttle
         self._thr_buf.append(throttle)
+        now = time.monotonic()
+        self._thr_hist.append((now, throttle))
+        while self._thr_hist and now - self._thr_hist[0][0] > self.throttle_min_window_s:
+            self._thr_hist.popleft()
         self.brake_stage = stage
         self.angle_board = angle
         self.b_state = state if state in (B_STATE_NONE, B_STATE_BRAKE, B_STATE_ESTOP) else B_STATE_NONE
