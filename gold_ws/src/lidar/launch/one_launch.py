@@ -332,7 +332,7 @@ def generate_launch_description():
                         'manual_use_pwm:=true 이면 차를 굴리지 않는다. PWM 경로를 끄면 '
                         '이 값이 실제 상한(펌웨어 PWM_MAX=170)'),
         DeclareLaunchArgument(
-            'manual_pwm_min', default_value='16',
+            'manual_pwm_min', default_value='56',   # [2026-12-08] KLS 출발 문턱 PWM 60~64 실측 (nxde coastlog)
             description='페달을 살짝 밟았을 때의 PWM. ★16 = A보드 프로토콜 하한★'),
         DeclareLaunchArgument(
             'manual_pwm_max', default_value='255',

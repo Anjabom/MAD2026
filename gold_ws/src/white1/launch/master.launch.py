@@ -194,7 +194,7 @@ def generate_launch_description():
             'stop_brake_level': LaunchConfiguration('stop_brake_level'),
             'manual_pulse_max': LaunchConfiguration('manual_pulse_max'),
             'manual_use_pwm':   True,
-            'manual_pwm_min':   16,
+            'manual_pwm_min':   56,   # [2026-12-08] KLS 출발 문턱 60~64 실측
             'manual_pwm_max':   255,
             'throttle_raw_min': 220,
             'throttle_raw_max': 950,

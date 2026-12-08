@@ -51,6 +51,9 @@ setup(
             # ★런치 전 하드웨어 연결 점검★ 보고하고 종료한다.  ros2 run nxde check
             #   메가 A/B · 조이스틱 · GPS(NMEA GGA 의 RTK quality) · IMU · 카메라
             'check    = nxde.check:main',
+            # ★좌·우 인휠 비교 계측★ [2026-12-08] 구독 전용(명령을 하나도 안 낸다) — 코스트·출발 문턱·정속.
+            #   ros2 run nxde coastlog   (Ctrl+C 로 결과표) / --csv <파일> 로 다시 분석
+            'coastlog = nxde.coastlog:main',
             # ★영상 기록★ 인지가 보는 화면(/image_raw)을 파일로 적는다.
             #   ros2 run nxde video    → ~/nxde_video/cam-<날짜>_<시각>.mp4
             #   (복사설치라 <nxde 루트>/video 가 아니라 홈으로 떨어진다 — video.py 헤더)

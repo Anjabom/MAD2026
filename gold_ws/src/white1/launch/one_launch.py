@@ -343,7 +343,7 @@ def generate_launch_description():
         #     매핑처럼 천천히 굴려야 하는 절차에서는 낮춰 두는 편이 편하다
         #     (예: manual_pwm_max:=90 ≈ 4펄스 ≈ 12.7 km/h — drive_pulse 와 같은 속도).
         DeclareLaunchArgument(
-            'manual_pwm_min', default_value='16',
+            'manual_pwm_min', default_value='56',   # [2026-12-08] KLS 출발 문턱 PWM 60~64 실측 (nxde coastlog)
             description='페달을 살짝 밟았을 때의 PWM. ★16 = A보드 프로토콜 하한★ '
                         '(그 아래는 펌웨어가 펄스로 읽어버린다). 순수 비례라 페달 '
                         '초반 1/3 쯤은 유격이 된다 — 바퀴가 실제로 도는 지점이 '

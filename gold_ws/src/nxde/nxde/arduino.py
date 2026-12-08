@@ -456,8 +456,20 @@ PWM_DIRECT_MIN, PWM_DIRECT_MAX = 16, 255
 #     ★150 으로 두지 않는다★ 그 값은 종전 목표펄스 15 의 FF 표상 PWM(≈147)이라
 #     풀 엑셀이어도 듀티가 58% 에 묶였다. 속도를 묶을 때는 런치에서
 #     manual_pwm_max 를 낮춘다(90 ≈ 4펄스).
-MANUAL_PWM_MIN = PWM_DIRECT_MIN
+# ★[2026-12-08] min 16 → 56★ — 무부하 실측(바퀴를 띄우고 같은 PWM 을 좌우에, ~/nxde_coast/serial-20261208_210425.csv) :
+#   두 바퀴 모두 PWM 60~64(≈1.2 V)에서 처음 돈다 = KLS7275H 쓰로틀 하한. 종전 16 이면 페달 행정의
+#   첫 30% 가 아무 일도 안 하다가 그 뒤 절반 남짓에 전 속도 구간이 몰려 '너무 예민' 했다.
+#   56 은 문턱 바로 아래 — 살짝 밟으면 곧바로 기어가기 시작한다. 위쪽(무부하 속도 포화 188~204)은
+#   KLS 쓰로틀 상한 전압을 멀티미터로 재기 전까지 255 그대로 둔다(노상 토크를 깎지 않으려고).
+MANUAL_PWM_MIN = 56
 MANUAL_PWM_MAX = PWM_DIRECT_MAX
+# ★[2026-12-08] 수동조종 페달 PWM 의 ★상승★ 기울기 제한★ (파라미터 manual_pwm_rise_s)
+#   manual_pwm_min → manual_pwm_max 까지 오르는 데 걸리는 최소 시간 [s]. 0 = 제한 없음(종전).
+#   근거 : 바퀴를 띄운 시험에서 '쓰로틀이 너무 예민하다'. 종전에는 페달 개도가 그 틱에 그대로
+#   듀티가 됐다(슬루 없음) — 발끝이 조금만 들어가도 KLS 에 계단이 들어간다.
+#   ★내려가는 쪽은 즉시★ — 떼면 그 틱에 0 이 나간다(틀리는 방향은 빨리 끊는 쪽, 7절 원칙 7).
+#   좌우에 같은 값을 보내므로 좌우 차이와는 무관하다(그것은 nxde coastlog 로 가른다).
+MANUAL_PWM_RISE_S = 1.0
 
 # ── B보드 프로토콜 (kasa_1007_B.ino — 양식은 0821~0909 와 같다) ──
 STEER_DEG_MAX = 40           # 입력 조향각 클램프 (STEER_ANGLE_MAX 와 동일해야 한다)
@@ -1077,6 +1089,11 @@ class Arduino(Node):
         #   런치가 문자열 'false' 를 넘기므로 bool() 로 받지 않는다(_as_bool).
         self.manual_use_pwm = _as_bool(
             self.declare_parameter('manual_use_pwm', True).value, True)
+        # ★[2026-12-08] 페달 PWM 상승 기울기 제한★ (상수 MANUAL_PWM_RISE_S 주석) — 0 = 끔
+        self.manual_pwm_rise_s = max(0.0, float(
+            self.declare_parameter('manual_pwm_rise_s', MANUAL_PWM_RISE_S).value))
+        self._man_pwm_out = 0.0                 # 직전에 실제로 나간 페달 PWM (기울기 기준)
+        self._man_pwm_t = time.monotonic()
         # ══════════════════════════════════════════════════════════════════════
         #  ★★ [2026-09-09] 자율 구간 직접 PWM — ★기본 꺼짐★ (auto_direct_pwm) ★★
         # ══════════════════════════════════════════════════════════════════════
@@ -1810,6 +1827,27 @@ class Arduino(Node):
             self.manual_pwm_min + frac * (self.manual_pwm_max - self.manual_pwm_min))
         return max(PWM_DIRECT_MIN, min(PWM_DIRECT_MAX, pwm))
 
+    def manual_pwm_slew(self, pwm):
+        """[2026-12-08] 페달 PWM 의 ★오르는 쪽만★ manual_pwm_rise_s 기울기로 묶는다.
+
+        0(떼기)과 내려가는 값은 그 자리에서 그대로 나간다. 0 에서 출발하면 manual_pwm_min 에서
+        시작한다(그 아래는 펌웨어가 펄스로 읽는다). compose() 가 한 틱에 두 번 불려도
+        시간 기준이라 두 배로 오르지 않는다."""
+        now = time.monotonic()
+        dt = min(0.2, max(0.0, now - self._man_pwm_t))
+        self._man_pwm_t = now
+        if pwm <= 0 or self.manual_pwm_rise_s <= 0.0:
+            self._man_pwm_out = float(max(0, pwm))
+            return pwm
+        prev = max(self._man_pwm_out, float(self.manual_pwm_min))
+        if pwm <= prev:
+            out = float(pwm)
+        else:
+            rate = (self.manual_pwm_max - self.manual_pwm_min) / self.manual_pwm_rise_s
+            out = min(float(pwm), prev + rate * dt)
+        self._man_pwm_out = out
+        return max(PWM_DIRECT_MIN, min(PWM_DIRECT_MAX, int(round(out))))
+
     def to_board_angle(self, ros_deg):
         """ROS 조향각 → B보드로 보낼 값. ★기본은 그대로 통과다★ (같은 규약 − 좌 / + 우)
 
@@ -1993,7 +2031,7 @@ class Arduino(Node):
             cmd_raw = self.throttle_cmd_raw()
             pulse = self.throttle_to_pulse(cmd_raw)
             if self.manual_use_pwm:
-                pwm = self.throttle_to_pwm(cmd_raw)
+                pwm = self.manual_pwm_slew(self.throttle_to_pwm(cmd_raw))
                 src = 'pedal' if pwm > 0 else None
                 a_payload = f'{pwm},{pwm}' if pwm > 0 else '0'
                 engaged_msg = (
